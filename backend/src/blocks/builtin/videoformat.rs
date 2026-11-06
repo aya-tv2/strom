@@ -2,13 +2,11 @@
 //!
 //! This block provides a simple way to set common video properties:
 //! - Resolution (width/height) - enforced by caps
-//! - Framerate - enforced by caps (NOTE: videorate temporarily removed, framerate not enforced)
+//! - Framerate - enforced by caps and `videorate`
 //! - Color format (pixel format) - enforced by caps
 //!
 //! All properties are optional. The block creates a fixed chain of elements:
-//! videoscale -> videoconvert -> capsfilter
-//!
-//! TEMPORARY: videorate element removed to avoid frame duplication issues.
+//! videoscale -> videorate -> videoconvert -> capsfilter
 //!
 //! Only the capsfilter caps are set based on which properties are specified.
 //! Unspecified properties allow passthrough - elements will not modify those aspects.
@@ -101,6 +99,7 @@ impl BlockBuilder for VideoFormatBuilder {
         // Always create all elements for consistent external pad references
         // Elements will just pass through if their respective properties aren't set
         let scale_id = format!("{}:videoscale", instance_id);
+        let rate_id = format!("{}:videorate", instance_id);
         // Use detected video convert mode (autovideoconvert if GPU interop works, videoconvert otherwise)
         // Note: We always use "videoconvert" as the element ID for consistent external pad references,
         // even when the actual GStreamer element is "autovideoconvert"
@@ -115,11 +114,10 @@ impl BlockBuilder for VideoFormatBuilder {
             .map_err(|e| BlockBuildError::ElementCreation(format!("videoscale: {}", e)))?;
         gpu::configure_video_convert(&videoscale);
 
-        // TEMPORARY: videorate removed to avoid frame duplication issues
-        // let videorate = gst::ElementFactory::make("videorate")
-        //     .name(&rate_id)
-        //     .build()
-        //     .map_err(|e| BlockBuildError::ElementCreation(format!("videorate: {}", e)))?;
+        let videorate = gst::ElementFactory::make("videorate")
+            .name(&rate_id)
+            .build()
+            .map_err(|e| BlockBuildError::ElementCreation(format!("videorate: {}", e)))?;
 
         let videoconvert = gst::ElementFactory::make(convert_element_name)
             .name(&convert_id)
@@ -140,12 +138,19 @@ impl BlockBuilder for VideoFormatBuilder {
             .build()
             .map_err(|e| BlockBuildError::ElementCreation(format!("capsfilter: {}", e)))?;
 
-        info!("VideoFormat block created (chain: videoscale -> {} -> capsfilter) [videorate TEMPORARILY REMOVED]", convert_element_name);
+        info!(
+            "VideoFormat block created (chain: videoscale -> videorate -> {} -> capsfilter)",
+            convert_element_name
+        );
 
-        // Chain: videoscale -> videoconvert/autovideoconvert -> capsfilter (videorate temporarily removed)
+        // Chain: videoscale -> videorate -> videoconvert/autovideoconvert -> capsfilter
         let internal_links = vec![
             (
                 ElementPadRef::pad(&scale_id, "src"),
+                ElementPadRef::pad(&rate_id, "sink"),
+            ),
+            (
+                ElementPadRef::pad(&rate_id, "src"),
                 ElementPadRef::pad(&convert_id, "sink"),
             ),
             (
@@ -157,6 +162,7 @@ impl BlockBuilder for VideoFormatBuilder {
         Ok(BlockBuildResult {
             elements: vec![
                 (scale_id, videoscale),
+                (rate_id, videorate),
                 (convert_id, videoconvert),
                 (capsfilter_id, capsfilter),
             ],

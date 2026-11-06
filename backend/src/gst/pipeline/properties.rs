@@ -305,6 +305,18 @@ impl PipelineManager {
             return Ok(v);
         }
 
+        // Inter Input: `rebase_offset_ns` is the rebase probe's live pad
+        // offset, not an `intersrc` element property. Read-only — there is
+        // no write-path counterpart, so a PATCH falls through to the
+        // "Property not found" error below.
+        if let Some(v) = crate::blocks::builtin::inter::try_read_live_rebase_offset(
+            element,
+            element_id,
+            property_name,
+        ) {
+            return Ok(v);
+        }
+
         // Get property spec to determine type
         let pspec =
             element

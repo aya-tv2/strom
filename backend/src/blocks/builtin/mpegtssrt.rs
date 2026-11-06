@@ -31,6 +31,7 @@
 
 use super::refusal::{audio_refusal, refuse_input, video_refusal};
 use crate::blocks::{BlockBuildContext, BlockBuildError, BlockBuildResult, BlockBuilder};
+use crate::gst::timestamp_diagnosis;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use std::collections::HashMap;
@@ -526,6 +527,14 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             return gst::PadProbeReturn::Ok;
                         }
                     };
+                    timestamp_diagnosis::watch(
+                        &mux_sink,
+                        format!(
+                            "{} mpegtsmux video input ({})",
+                            instance_id_clone,
+                            mux_sink.name()
+                        ),
+                    );
 
                     // Link: identity src -> parser sink
                     if let Err(e) = pad.link(&parser_sink) {
@@ -843,6 +852,15 @@ fn build_raw_audio_chain(
     let mux_sink = mux
         .request_pad(&pad_template, None, None)
         .ok_or("failed to request pad from mpegtsmux")?;
+    timestamp_diagnosis::watch(
+        &mux_sink,
+        format!(
+            "{} mpegtsmux audio input (track {}, {})",
+            instance_id,
+            track_index,
+            mux_sink.name()
+        ),
+    );
 
     // Link chain
     identity_src_pad
@@ -905,6 +923,15 @@ fn build_encoded_audio_chain(
     let mux_sink = mux
         .request_pad(&pad_template, None, None)
         .ok_or("failed to request pad from mpegtsmux")?;
+    timestamp_diagnosis::watch(
+        &mux_sink,
+        format!(
+            "{} mpegtsmux audio input (track {}, {})",
+            instance_id,
+            track_index,
+            mux_sink.name()
+        ),
+    );
 
     // Link chain
     identity_src_pad

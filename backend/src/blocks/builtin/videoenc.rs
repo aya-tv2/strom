@@ -19,6 +19,7 @@
 use crate::blocks::{BlockBuildContext, BlockBuildError, BlockBuildResult, BlockBuilder};
 use crate::gpu::{self, video_convert_mode};
 use crate::gst::pipeline::properties::set_property_checked;
+use crate::gst::timestamp_diagnosis;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use std::collections::HashMap;
@@ -147,6 +148,13 @@ impl BlockBuilder for VideoEncBuilder {
             rate_control,
             keyframe_interval,
         )?;
+
+        if let Some(pad) = encoder.static_pad("sink") {
+            timestamp_diagnosis::watch(&pad, format!("{} input", encoder_id));
+        }
+        if let Some(pad) = encoder.static_pad("src") {
+            timestamp_diagnosis::watch(&pad, format!("{} output", encoder_id));
+        }
 
         // Create parser for the codec (critical for proper MPEG-TS muxing and playback)
         let parser_name = get_parser_name(codec);
