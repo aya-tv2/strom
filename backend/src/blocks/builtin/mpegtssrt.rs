@@ -765,9 +765,9 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                                 track_index,
                                 &audio_pad_name,
                                 AudioParser {
-                    factory: "mpegaudioparse",
-                    codec: "MP3",
-                },
+                                    factory: "mpegaudioparse",
+                                    codec: "MP3",
+                                },
                             )
                         } else {
                             // AAC (mpegversion 2 or 4)
@@ -779,9 +779,9 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                                 track_index,
                                 &audio_pad_name,
                                 AudioParser {
-                    factory: "aacparse",
-                    codec: "AAC",
-                },
+                                    factory: "aacparse",
+                                    codec: "AAC",
+                                },
                             )
                         }
                     } else if caps_name == "audio/x-ac3" {
@@ -793,9 +793,9 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             track_index,
                             &audio_pad_name,
                             AudioParser {
-                    factory: "ac3parse",
-                    codec: "AC3",
-                },
+                                factory: "ac3parse",
+                                codec: "AC3",
+                            },
                         )
                     } else if caps_name == "audio/x-dts" {
                         build_encoded_audio_chain(
@@ -806,9 +806,9 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             track_index,
                             &audio_pad_name,
                             AudioParser {
-                    factory: "dcaparse",
-                    codec: "DTS",
-                },
+                                factory: "dcaparse",
+                                codec: "DTS",
+                            },
                         )
                     } else if caps_name == "audio/x-opus" {
                         build_encoded_audio_chain(
@@ -819,9 +819,9 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             track_index,
                             &audio_pad_name,
                             AudioParser {
-                    factory: "opusparse",
-                    codec: "Opus",
-                },
+                                factory: "opusparse",
+                                codec: "Opus",
+                            },
                         )
                     } else {
                         if let Some(input) = pad.parent_element() {

@@ -217,6 +217,7 @@ fn muxed_layout(num_video: u64, video_delay: gst::ClockTime) -> Layout {
     let bus = pipeline.bus().expect("pipeline has a bus");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut error = None;
+    let mut reached_eos = false;
     while std::time::Instant::now() < deadline {
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(200)) {
             match msg.view() {
@@ -228,7 +229,10 @@ fn muxed_layout(num_video: u64, video_delay: gst::ClockTime) -> Layout {
                     error = Some(format!("{}: {} ({:?})", src, err.error(), err.debug()));
                     break;
                 }
-                gst::MessageView::Eos(_) => break,
+                gst::MessageView::Eos(_) => {
+                    reached_eos = true;
+                    break;
+                }
                 _ => {}
             }
         }
@@ -239,7 +243,23 @@ fn muxed_layout(num_video: u64, video_delay: gst::ClockTime) -> Layout {
     }
 
     let data = bytes.lock().unwrap().clone();
-    parse_layout(&data).expect("the muxer wrote a PAT and a PMT")
+    parse_layout(&data).unwrap_or_else(|| {
+        let mut per_pid: std::collections::BTreeMap<u16, usize> = Default::default();
+        for pkt in data.chunks_exact(188) {
+            if pkt[0] == 0x47 {
+                *per_pid
+                    .entry((((pkt[1] & 0x1f) as u16) << 8) | pkt[2] as u16)
+                    .or_default() += 1;
+            }
+        }
+        panic!(
+            "no PAT/PMT found: {} bytes captured, EOS reached: {}, first bytes {:02x?}, packets per PID {:?}",
+            data.len(),
+            reached_eos,
+            &data[..data.len().min(16)],
+            per_pid
+        )
+    })
 }
 
 fn elements_missing() -> bool {
