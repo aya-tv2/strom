@@ -202,14 +202,29 @@ fn muxed_layout(num_video: u64, video_delay: gst::ClockTime) -> Layout {
     let bytes: Arc<Mutex<Vec<u8>>> = Arc::default();
     let recorder = bytes.clone();
     sink_pad
-        .add_probe(gst::PadProbeType::BUFFER, move |_pad, info| {
-            if let Some(gst::PadProbeData::Buffer(buffer)) = info.data.as_ref() {
-                if let Ok(map) = buffer.map_readable() {
-                    recorder.lock().unwrap().extend_from_slice(map.as_slice());
+        // The muxer pushes buffer lists as well as single buffers.
+        .add_probe(
+            gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST,
+            move |_pad, info| {
+                let mut out = recorder.lock().unwrap();
+                match info.data.as_ref() {
+                    Some(gst::PadProbeData::Buffer(buffer)) => {
+                        if let Ok(map) = buffer.map_readable() {
+                            out.extend_from_slice(map.as_slice());
+                        }
+                    }
+                    Some(gst::PadProbeData::BufferList(list)) => {
+                        for buffer in list.iter() {
+                            if let Ok(map) = buffer.map_readable() {
+                                out.extend_from_slice(map.as_slice());
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-            }
-            gst::PadProbeReturn::Ok
-        })
+                gst::PadProbeReturn::Ok
+            },
+        )
         .expect("probe attaches to the srtsink sink pad");
 
     pipeline.set_state(gst::State::Playing).expect("PLAYING");
