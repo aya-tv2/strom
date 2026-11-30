@@ -1,0 +1,65 @@
+name: Fork image
+
+# Fork-only: builds the AMD64 image from this branch and pushes it to GHCR with
+# the repository's own GITHUB_TOKEN. Not meant for upstream.
+
+on:
+  push:
+    branches:
+      - fork/image
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/strom
+
+jobs:
+  build-amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract version
+        id: version
+        run: |
+          echo "hash=$(git rev-parse --short=8 HEAD)" >> $GITHUB_OUTPUT
+          echo "branch=$(git rev-parse --abbrev-ref HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        env:
+          BUILDKIT_PROGRESS: plain
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ env.IMAGE_NAME }}:fixed-pids-${{ steps.version.outputs.hash }}
+            ${{ env.IMAGE_NAME }}:fixed-pids
+          build-args: |
+            GIT_HASH=${{ steps.version.outputs.hash }}
+            GIT_TAG=
+            GIT_BRANCH=${{ steps.version.outputs.branch }}
+          cache-from: type=gha,scope=fork-amd64
+          cache-to: type=gha,mode=min,scope=fork-amd64
+          provenance: false
+          sbom: false
