@@ -764,8 +764,10 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                                 &instance_id_clone,
                                 track_index,
                                 &audio_pad_name,
-                                "mpegaudioparse",
-                                "MP3",
+                                AudioParser {
+                    factory: "mpegaudioparse",
+                    codec: "MP3",
+                },
                             )
                         } else {
                             // AAC (mpegversion 2 or 4)
@@ -776,8 +778,10 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                                 &instance_id_clone,
                                 track_index,
                                 &audio_pad_name,
-                                "aacparse",
-                                "AAC",
+                                AudioParser {
+                    factory: "aacparse",
+                    codec: "AAC",
+                },
                             )
                         }
                     } else if caps_name == "audio/x-ac3" {
@@ -788,8 +792,10 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             &instance_id_clone,
                             track_index,
                             &audio_pad_name,
-                            "ac3parse",
-                            "AC3",
+                            AudioParser {
+                    factory: "ac3parse",
+                    codec: "AC3",
+                },
                         )
                     } else if caps_name == "audio/x-dts" {
                         build_encoded_audio_chain(
@@ -799,8 +805,10 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             &instance_id_clone,
                             track_index,
                             &audio_pad_name,
-                            "dcaparse",
-                            "DTS",
+                            AudioParser {
+                    factory: "dcaparse",
+                    codec: "DTS",
+                },
                         )
                     } else if caps_name == "audio/x-opus" {
                         build_encoded_audio_chain(
@@ -810,8 +818,10 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             &instance_id_clone,
                             track_index,
                             &audio_pad_name,
-                            "opusparse",
-                            "Opus",
+                            AudioParser {
+                    factory: "opusparse",
+                    codec: "Opus",
+                },
                         )
                     } else {
                         if let Some(input) = pad.parent_element() {
@@ -980,6 +990,12 @@ fn build_raw_audio_chain(
     Ok(())
 }
 
+/// The parser an already-encoded audio format goes through, and its name for logs.
+struct AudioParser {
+    factory: &'static str,
+    codec: &'static str,
+}
+
 /// Build audio chain for already-encoded audio: parser -> mux
 fn build_encoded_audio_chain(
     bin: &gst::Bin,
@@ -988,9 +1004,12 @@ fn build_encoded_audio_chain(
     instance_id: &str,
     track_index: usize,
     mux_pad_name: &str,
-    parser_factory: &str,
-    codec_name: &str,
+    parser: AudioParser,
 ) -> Result<(), String> {
+    let AudioParser {
+        factory: parser_factory,
+        codec: codec_name,
+    } = parser;
     let parser_name = format!("{}:audio_parser_{}", instance_id, track_index);
 
     let parser = gst::ElementFactory::make(parser_factory)

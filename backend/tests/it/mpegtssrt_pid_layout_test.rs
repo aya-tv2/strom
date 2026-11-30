@@ -58,9 +58,8 @@ fn section_start(pkt: &[u8]) -> Option<&[u8]> {
 
 /// The layout of the last PMT in `data`, found through the PAT.
 fn parse_layout(data: &[u8]) -> Option<Layout> {
-    let first = (0..188).find(|&o| {
-        data.get(o) == Some(&0x47) && data.get(o + 188) == Some(&0x47)
-    })?;
+    let first =
+        (0..188).find(|&o| data.get(o) == Some(&0x47) && data.get(o + 188) == Some(&0x47))?;
     let mut pmt_pid = None;
     let mut layout = None;
     for pkt in data[first..].chunks_exact(188) {
@@ -108,7 +107,10 @@ fn muxed_layout(num_video: u64, video_delay: gst::ClockTime) -> Layout {
 
     let instance_id = "tsout";
     let mut props: HashMap<String, PropertyValue> = HashMap::new();
-    props.insert("num_video_tracks".to_string(), PropertyValue::UInt(num_video));
+    props.insert(
+        "num_video_tracks".to_string(),
+        PropertyValue::UInt(num_video),
+    );
     props.insert("num_audio_tracks".to_string(), PropertyValue::UInt(1));
     // A listener nobody connects to: the test reads what srtsink is handed.
     props.insert(
@@ -118,7 +120,10 @@ fn muxed_layout(num_video: u64, video_delay: gst::ClockTime) -> Layout {
             common::free_udp_port()
         )),
     );
-    props.insert("wait_for_connection".to_string(), PropertyValue::Bool(false));
+    props.insert(
+        "wait_for_connection".to_string(),
+        PropertyValue::Bool(false),
+    );
 
     let ctx = common::block::context();
     let built = MpegTsSrtOutputBuilder
