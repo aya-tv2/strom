@@ -1250,8 +1250,9 @@ mod tests {
     fn track_counts_must_fit_the_pid_range() {
         assert!(check_track_pids(1, 1).is_ok());
         assert!(check_track_pids(0, 0).is_ok());
-        // 0x100..=0x1FFE is 7679 PIDs.
-        assert!(check_track_pids(7000, 679).is_ok());
-        assert!(check_track_pids(7000, 680).is_err());
+        let capacity = (MAX_ES_PID - FIRST_ES_PID + 1) as usize;
+        assert_eq!(capacity, 7935);
+        assert!(check_track_pids(7000, capacity - 7000).is_ok());
+        assert!(check_track_pids(7000, capacity - 7000 + 1).is_err());
     }
 }
