@@ -7,6 +7,9 @@
 //! - Dynamic parser insertion for video (h264parse/h265parse with config-interval=1)
 //! - Dynamic audio chain: supports raw audio (encodes to AAC) and all encoded formats
 //! - Configurable inputs: video and audio track counts (default: 1 video, 1 audio)
+//! - Fixed PID layout: video tracks get PIDs 0x100.., audio tracks follow, and the
+//!   PCR is on the first video PID (first audio PID without video), whichever
+//!   stream connects first
 //! - Optimized for UDP streaming (alignment=7 on mpegtsmux)
 //! - SRT with auto-reconnect and configurable latency
 //!
@@ -44,6 +47,55 @@ use tracing::{debug, error, info, warn};
 const BLOCK_DEFINITION_ID: &str = "builtin.mpegtssrt_output";
 
 const BLOCK_NAME: &str = "MPEG-TS/SRT Output";
+
+/// PID of the first video stream. Further video tracks follow, then the audio
+/// tracks, so video always has the lowest PIDs and carries the PCR.
+const FIRST_ES_PID: u32 = 0x100;
+
+/// Highest PID `mpegtsmux` accepts for an elementary stream (0x1FFF is null packets).
+const MAX_ES_PID: u32 = 0x1FFE;
+
+/// PID of video track `index`.
+fn video_pid(index: usize) -> u32 {
+    FIRST_ES_PID + index as u32
+}
+
+/// PID of audio track `index`, placed after all `num_video_tracks` video PIDs.
+fn audio_pid(num_video_tracks: usize, index: usize) -> u32 {
+    FIRST_ES_PID + num_video_tracks as u32 + index as u32
+}
+
+/// `mpegtsmux` takes the `N` of a pad named `sink_N` as that stream's PID.
+fn mux_pad_name(pid: u32) -> String {
+    format!("sink_{}", pid)
+}
+
+/// The mux pad whose stream carries the PCR: the first video track, or the
+/// first audio track of an audio-only block.
+fn pcr_pad_name(num_video_tracks: usize, num_audio_tracks: usize) -> Option<String> {
+    if num_video_tracks > 0 {
+        Some(mux_pad_name(video_pid(0)))
+    } else if num_audio_tracks > 0 {
+        Some(mux_pad_name(audio_pid(0, 0)))
+    } else {
+        None
+    }
+}
+
+/// Fail a track count whose last PID would not fit the PID range.
+fn check_track_pids(
+    num_video_tracks: usize,
+    num_audio_tracks: usize,
+) -> Result<(), BlockBuildError> {
+    let total = num_video_tracks as u64 + num_audio_tracks as u64;
+    if total > 0 && FIRST_ES_PID as u64 + total - 1 > MAX_ES_PID as u64 {
+        return Err(BlockBuildError::InvalidProperty(format!(
+            "{} video and {} audio tracks do not fit the PID range 0x{:X}..=0x{:X}",
+            num_video_tracks, num_audio_tracks, FIRST_ES_PID, MAX_ES_PID
+        )));
+    }
+    Ok(())
+}
 
 /// Remove `streamheader` from the caps leaving `pad`.
 ///
@@ -343,6 +395,22 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
             })
             .unwrap_or(1);
 
+        check_track_pids(num_video_tracks, num_audio_tracks)?;
+
+        // Put the PCR on the first video stream, not on whichever stream
+        // reaches the muxer first: the muxer picks that one by default, and
+        // raw audio usually has caps before the video encoder does. Some
+        // broadcast receivers do not decode video whose PCR is on audio.
+        // `PCR_<program>` names the sink pad; the muxer reads it when that
+        // pad's stream is created, so it must be set before any pad exists.
+        // The program number is the muxer's first one, 1.
+        if let Some(pcr_pad) = pcr_pad_name(num_video_tracks, num_audio_tracks) {
+            let prog_map = gst::Structure::builder("prog-map")
+                .field("PCR_1", pcr_pad.as_str())
+                .build();
+            mux.set_property("prog-map", prog_map);
+        }
+
         let mut internal_links = vec![];
 
         // Get weak reference to mux BEFORE moving it into elements (for dynamic linking in pad probe)
@@ -372,6 +440,7 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
             let mux_weak_clone = mux_weak.clone();
             let instance_id_clone = instance_id.to_string();
             let parser_inserted = Arc::new(AtomicBool::new(false));
+            let mux_pad = mux_pad_name(video_pid(i));
 
             if let Some(src_pad) = video_input.static_pad("src") {
                 src_pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |pad, info| {
@@ -515,8 +584,8 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                         }
                     };
 
-                    // Request a sink pad from mpegtsmux using the pad template
-                    // This lets mpegtsmux assign the appropriate PID automatically
+                    // Request a named sink pad: the name fixes the PID, so the
+                    // layout does not depend on which stream gets caps first.
                     let pad_template = match mux.pad_template("sink_%d") {
                         Some(t) => t,
                         None => {
@@ -528,12 +597,12 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                         }
                     };
 
-                    let mux_sink = match mux.request_pad(&pad_template, None, None) {
+                    let mux_sink = match mux.request_pad(&pad_template, Some(&mux_pad), None) {
                         Some(p) => p,
                         None => {
                             error!(
-                                "MPEGTSSRT {}: Failed to request pad from mpegtsmux",
-                                instance_id_clone
+                                "MPEGTSSRT {}: Failed to request pad {} from mpegtsmux",
+                                instance_id_clone, mux_pad
                             );
                             return gst::PadProbeReturn::Ok;
                         }
@@ -601,6 +670,7 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
             let instance_id_clone = instance_id.to_string();
             let audio_chain_inserted = Arc::new(AtomicBool::new(false));
             let track_index = i;
+            let audio_pad_name = mux_pad_name(audio_pid(num_video_tracks, i));
 
             if let Some(src_pad) = audio_input.static_pad("src") {
                 src_pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |pad, info| {
@@ -674,7 +744,14 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                     // Determine what audio chain to build based on caps
                     let result = if caps_name == "audio/x-raw" {
                         // Raw audio: need to encode to AAC
-                        build_raw_audio_chain(&bin, &mux, pad, &instance_id_clone, track_index)
+                        build_raw_audio_chain(
+                            &bin,
+                            &mux,
+                            pad,
+                            &instance_id_clone,
+                            track_index,
+                            &audio_pad_name,
+                        )
                     } else if caps_name == "audio/mpeg" {
                         // AAC or MP3 - check mpegversion
                         let mpegversion = structure.get::<i32>("mpegversion").unwrap_or(4);
@@ -686,6 +763,7 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                                 pad,
                                 &instance_id_clone,
                                 track_index,
+                                &audio_pad_name,
                                 "mpegaudioparse",
                                 "MP3",
                             )
@@ -697,6 +775,7 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                                 pad,
                                 &instance_id_clone,
                                 track_index,
+                                &audio_pad_name,
                                 "aacparse",
                                 "AAC",
                             )
@@ -708,6 +787,7 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             pad,
                             &instance_id_clone,
                             track_index,
+                            &audio_pad_name,
                             "ac3parse",
                             "AC3",
                         )
@@ -718,6 +798,7 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             pad,
                             &instance_id_clone,
                             track_index,
+                            &audio_pad_name,
                             "dcaparse",
                             "DTS",
                         )
@@ -728,6 +809,7 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                             pad,
                             &instance_id_clone,
                             track_index,
+                            &audio_pad_name,
                             "opusparse",
                             "Opus",
                         )
@@ -813,6 +895,7 @@ fn build_raw_audio_chain(
     identity_src_pad: &gst::Pad,
     instance_id: &str,
     track_index: usize,
+    mux_pad_name: &str,
 ) -> Result<(), String> {
     // Create elements
     let audioconvert_name = format!("{}:audio_convert_{}", instance_id, track_index);
@@ -869,8 +952,8 @@ fn build_raw_audio_chain(
         .pad_template("sink_%d")
         .ok_or("mpegtsmux has no sink_%d pad template")?;
     let mux_sink = mux
-        .request_pad(&pad_template, None, None)
-        .ok_or("failed to request pad from mpegtsmux")?;
+        .request_pad(&pad_template, Some(mux_pad_name), None)
+        .ok_or_else(|| format!("failed to request pad {} from mpegtsmux", mux_pad_name))?;
 
     // Link chain
     identity_src_pad
@@ -904,6 +987,7 @@ fn build_encoded_audio_chain(
     identity_src_pad: &gst::Pad,
     instance_id: &str,
     track_index: usize,
+    mux_pad_name: &str,
     parser_factory: &str,
     codec_name: &str,
 ) -> Result<(), String> {
@@ -931,8 +1015,8 @@ fn build_encoded_audio_chain(
         .pad_template("sink_%d")
         .ok_or("mpegtsmux has no sink_%d pad template")?;
     let mux_sink = mux
-        .request_pad(&pad_template, None, None)
-        .ok_or("failed to request pad from mpegtsmux")?;
+        .request_pad(&pad_template, Some(mux_pad_name), None)
+        .ok_or_else(|| format!("failed to request pad {} from mpegtsmux", mux_pad_name))?;
 
     // Link chain
     identity_src_pad
@@ -964,7 +1048,7 @@ fn mpegtssrt_output_definition() -> BlockDefinition {
     BlockDefinition {
         id: BLOCK_DEFINITION_ID.to_string(),
         name: BLOCK_NAME.to_string(),
-        description: "Muxes multiple audio/video streams to MPEG Transport Stream and outputs via SRT. Supports H.264, H.265, and DIRAC video codecs only (AV1 and VP9 are NOT supported by MPEG-TS standard). Auto-encodes raw audio to AAC. Optimized for UDP streaming with alignment=7.".to_string(),
+        description: "Muxes multiple audio/video streams to MPEG Transport Stream and outputs via SRT. PIDs are fixed: video from 256, then audio, PCR on the first video. Supports H.264, H.265, and DIRAC video codecs only (AV1 and VP9 are NOT supported by MPEG-TS standard). Auto-encodes raw audio to AAC. Optimized for UDP streaming with alignment=7.".to_string(),
         category: "Outputs".to_string(),
         exposed_properties: vec![
             ExposedProperty {
@@ -1101,5 +1185,54 @@ fn mpegtssrt_output_definition() -> BlockDefinition {
             height: Some(3.0),
             ..Default::default()
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_gets_the_lowest_pids_and_audio_follows() {
+        assert_eq!(video_pid(0), 256);
+        assert_eq!(video_pid(1), 257);
+        assert_eq!(audio_pid(1, 0), 257);
+        assert_eq!(audio_pid(2, 0), 258);
+        assert_eq!(audio_pid(2, 1), 259);
+        assert_eq!(audio_pid(0, 0), 256);
+    }
+
+    #[test]
+    fn pids_are_unique_across_tracks() {
+        let (v, a) = (3, 4);
+        let mut pids: Vec<u32> = (0..v).map(video_pid).collect();
+        pids.extend((0..a).map(|j| audio_pid(v, j)));
+        let mut sorted = pids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), pids.len());
+        assert!(video_pid(v - 1) < audio_pid(v, 0));
+    }
+
+    #[test]
+    fn mux_pad_name_carries_the_pid() {
+        assert_eq!(mux_pad_name(256), "sink_256");
+    }
+
+    #[test]
+    fn pcr_goes_on_first_video_else_first_audio() {
+        assert_eq!(pcr_pad_name(1, 1).as_deref(), Some("sink_256"));
+        assert_eq!(pcr_pad_name(2, 3).as_deref(), Some("sink_256"));
+        assert_eq!(pcr_pad_name(0, 2).as_deref(), Some("sink_256"));
+        assert_eq!(pcr_pad_name(0, 0), None);
+    }
+
+    #[test]
+    fn track_counts_must_fit_the_pid_range() {
+        assert!(check_track_pids(1, 1).is_ok());
+        assert!(check_track_pids(0, 0).is_ok());
+        // 0x100..=0x1FFE is 7679 PIDs.
+        assert!(check_track_pids(7000, 679).is_ok());
+        assert!(check_track_pids(7000, 680).is_err());
     }
 }
