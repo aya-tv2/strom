@@ -63,3 +63,24 @@ jobs:
           cache-to: type=gha,mode=min,scope=fork-amd64
           provenance: false
           sbom: false
+
+      # strom-full is a layer on top of the strom image (FROM
+      # eyevinntechnology/strom:${VERSION}). Point that FROM at the image just
+      # pushed instead of Docker Hub, without editing the Dockerfile.
+      - name: Build and push strom-full
+        uses: docker/build-push-action@v7
+        with:
+          context: docker/strom-full
+          file: docker/strom-full/Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/strom-full:fixed-pids-${{ steps.version.outputs.hash }}
+            ghcr.io/${{ github.repository_owner }}/strom-full:fixed-pids
+          build-args: |
+            VERSION=base
+            TARGETARCH=amd64
+          build-contexts: |
+            eyevinntechnology/strom:base=docker-image://${{ env.IMAGE_NAME }}:fixed-pids-${{ steps.version.outputs.hash }}
+          provenance: false
+          sbom: false
