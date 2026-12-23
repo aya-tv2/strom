@@ -100,6 +100,7 @@ impl PipelineManager {
             block_message_connect_fns: Vec::new(),
             element_setup_fns: Vec::new(),
             stop_drain_fns: Vec::new(),
+            metadata_sources: HashMap::new(),
             absolute_pts_warning: None,
             stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             flow_ended: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -228,6 +229,7 @@ impl PipelineManager {
         }
         manager.element_setup_fns = expanded.element_setups;
         manager.stop_drain_fns = expanded.stop_drains;
+        manager.metadata_sources = expanded.metadata_sources;
 
         // Merge pad properties from blocks with existing pad properties
         info!(

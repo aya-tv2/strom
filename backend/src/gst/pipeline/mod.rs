@@ -8,6 +8,7 @@ mod lifecycle;
 pub(crate) use lifecycle::STOP_DRAIN_TIMEOUT;
 pub use lifecycle::{set_pipeline_null, StopDrainOutcome, StopDrains};
 mod linking;
+mod metadata;
 pub(crate) mod properties;
 mod srt;
 mod start_errors;
@@ -216,6 +217,9 @@ pub struct PipelineManager {
     element_setup_fns: Vec<crate::blocks::ElementSetupFn>,
     /// Stop drain functions from blocks (run when the pipeline is stopped)
     stop_drain_fns: Vec<crate::blocks::StopDrainFn>,
+    /// Timed metadata sources registered by blocks, by block instance id.
+    /// Per flow, so the block id alone is a unique key.
+    metadata_sources: HashMap<String, crate::metadata::MetadataSourceHandle>,
     /// The absolute-timestamp clock warning `configure_clock` logged at the last
     /// start, kept so a test can see the flow-start check ran.
     absolute_pts_warning: Option<String>,

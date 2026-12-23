@@ -1486,6 +1486,43 @@ pub struct DskToggleResponse {
     pub enabled: bool,
 }
 
+/// One item of timed metadata pushed into a Timed Metadata block.
+///
+/// Example: `{"format":"id3","payload":{"txxx":{"description":"cue","value":"hi"}}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(tag = "format", content = "payload", rename_all = "snake_case")]
+pub enum MetadataPushRequest {
+    /// An ID3v2 tag, carried as `meta/x-id3`
+    Id3(Id3Payload),
+}
+
+/// The ID3 tag to push.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Id3Payload {
+    /// A complete ID3v2 tag, base64 encoded (at most 32 KiB), sent as it is
+    Raw(String),
+    /// A tag with one TXXX (user defined text) frame
+    Txxx {
+        /// Description of the frame (default empty)
+        #[serde(default)]
+        description: String,
+        /// Text of the frame
+        value: String,
+    },
+}
+
+/// Response after pushing timed metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct MetadataPushResponse {
+    /// Running time of the flow the item was stamped with, in nanoseconds.
+    /// It is the item's PTS in the stream.
+    pub running_time_ns: u64,
+}
+
 /// Request to toggle Fade to Black on a vision mixer block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

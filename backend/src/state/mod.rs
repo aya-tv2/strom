@@ -3283,6 +3283,21 @@ impl AppState {
         Ok(())
     }
 
+    /// Push one item of timed metadata into a Timed Metadata block. Returns
+    /// the running time (ns) the item was stamped with.
+    pub async fn push_metadata(
+        &self,
+        flow_id: &FlowId,
+        block_id: &str,
+        item: crate::metadata::TimedMetadata,
+    ) -> Result<u64, crate::metadata::MetadataPushError> {
+        let pipelines = self.inner.pipelines.read().await;
+        let manager = pipelines.get(flow_id).ok_or_else(|| {
+            crate::metadata::MetadataPushError::FlowNotRunning(flow_id.to_string())
+        })?;
+        manager.push_metadata(block_id, item)
+    }
+
     pub async fn recorder_split_now(
         &self,
         flow_id: &FlowId,

@@ -24,7 +24,9 @@
 //!
 //! PIDs: fixed by track, not by the order caps arrive in (#1317). Video track `i`
 //! is PID `0x41 + i`, audio track `j` is `0x41 + num_video + j`, and the PCR is
-//! on the first video PID (the first audio PID with no video).
+//! on the first video PID (the first audio PID with no video). With
+//! `metadata_input` on, a timed ID3 stream comes in on `metadata_in` and takes
+//! the PID after the last track (`metadata_input`, `pid_layout`).
 //!
 //! Pipeline structure:
 //! ```text
@@ -33,10 +35,14 @@
 //! Audio (encoded) -> identity -> [dynamic: parser based on codec] -> mpegtsmux
 //! ```
 
+mod metadata_input;
+mod pid_layout;
+
 use super::refusal::{audio_refusal, refuse_input, video_refusal};
 use crate::blocks::{BlockBuildContext, BlockBuildError, BlockBuildResult, BlockBuilder};
 use gstreamer as gst;
 use gstreamer::prelude::*;
+use pid_layout::{request_mux_pad, PidLayout};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -161,6 +167,16 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
                 name: format!("audio_in_{}", i),
                 media_type: MediaType::Audio,
                 internal_element_id: format!("audio_input_{}", i),
+                internal_pad_name: "sink".to_string(),
+            });
+        }
+
+        if metadata_input_enabled(properties) {
+            inputs.push(ExternalPad {
+                label: Some("M".to_string()),
+                name: metadata_input::PAD_NAME.to_string(),
+                media_type: MediaType::Generic,
+                internal_element_id: metadata_input::INPUT_ELEMENT.to_string(),
                 internal_pad_name: "sink".to_string(),
             });
         }
@@ -803,6 +819,20 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
             elements.push((audio_input_id, audio_input));
         }
 
+        // Optional timed metadata input (`metadata_in`); its rules live in
+        // `metadata_input`.
+        if metadata_input_enabled(properties) {
+            let mux = mux_weak
+                .upgrade()
+                .ok_or_else(|| BlockBuildError::ElementCreation("mpegtsmux is gone".to_string()))?;
+            elements.push(metadata_input::build(
+                instance_id,
+                &mux,
+                layout.metadata_pid(),
+                layout.pcr_pad_name(),
+            )?);
+        }
+
         // Link mux to sink; a caller gets a leaky queue in between (#1259).
         super::srt_sink::link_mux_to_srtsink(
             instance_id,
@@ -827,65 +857,15 @@ impl BlockBuilder for MpegTsSrtOutputBuilder {
     }
 }
 
-/// The first PID the block hands out. `mpegtsmux` reserves everything below
-/// `0x40`; TAMS Output starts its video at the same PID.
-const FIRST_PID: u32 = 0x41;
+/// Block property that adds the timed metadata input.
+const METADATA_INPUT_PROPERTY: &str = "metadata_input";
 
-/// The PID of every track, and which one carries the PCR (#1317).
-///
-/// Video track `i` gets `0x41 + i`, audio track `j` gets
-/// `0x41 + num_video + j`. So video has the lowest PIDs and audio PIDs
-/// ascend with the track index, whatever order the branches get caps in. The
-/// PCR goes on the first video track, or on the first audio track when the
-/// block has no video.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PidLayout {
-    video: Vec<u32>,
-    audio: Vec<u32>,
-}
-
-impl PidLayout {
-    fn new(num_video_tracks: usize, num_audio_tracks: usize) -> Self {
-        let video = (0..num_video_tracks)
-            .map(|i| FIRST_PID + i as u32)
-            .collect();
-        let audio = (0..num_audio_tracks)
-            .map(|j| FIRST_PID + num_video_tracks as u32 + j as u32)
-            .collect();
-        Self { video, audio }
-    }
-
-    /// The PID the PCR is carried on, if the block has any track.
-    fn pcr_pid(&self) -> Option<u32> {
-        self.video.first().or_else(|| self.audio.first()).copied()
-    }
-
-    /// The name of the mux pad the PCR is carried on, as `prog-map` takes it.
-    fn pcr_pad_name(&self) -> Option<String> {
-        self.pcr_pid().map(mux_pad_name)
-    }
-}
-
-/// The name of the `mpegtsmux` sink pad for `pid`. The muxer reads the PID from
-/// the name (`sink_%d`, decimal), so `0x41` is `sink_65`.
-fn mux_pad_name(pid: u32) -> String {
-    format!("sink_{}", pid)
-}
-
-/// Request the `mpegtsmux` sink pad for `pid` by name. The error names the pad
-/// and the PID: the muxer refuses a PID that is in use or reserved.
-fn request_mux_pad(mux: &gst::Element, pid: u32) -> Result<gst::Pad, String> {
-    let name = mux_pad_name(pid);
-    let template = mux.pad_template("sink_%d").ok_or_else(|| {
-        format!("mpegtsmux has no sink_%d pad template (needed for {name}, PID {pid})")
-    })?;
-    mux.request_pad(&template, Some(&name), None)
-        .ok_or_else(|| {
-            format!(
-                "mpegtsmux refused sink pad {name} for PID {pid:#x} ({pid}); \
-             the PID is in use or reserved"
-            )
-        })
+/// Whether the block has its timed metadata input (`metadata_in`).
+fn metadata_input_enabled(properties: &HashMap<String, PropertyValue>) -> bool {
+    matches!(
+        properties.get(METADATA_INPUT_PROPERTY),
+        Some(PropertyValue::Bool(true))
+    )
 }
 
 /// The suffix of a video track's element names, matching the internal element
@@ -1144,6 +1124,21 @@ fn mpegtssrt_output_definition() -> BlockDefinition {
                 visible_when: None,
             },
             ExposedProperty {
+                name: METADATA_INPUT_PROPERTY.to_string(),
+                label: "Timed Metadata Input".to_string(),
+                description: "Add a metadata_in pad for timed ID3 (from a Timed Metadata block), carried on the PID after the last track (default: off)".to_string(),
+                property_type: PropertyType::Bool,
+                default_value: Some(PropertyValue::Bool(false)),
+                mapping: PropertyMapping {
+                    element_id: "_block".to_string(),
+                    property_name: METADATA_INPUT_PROPERTY.to_string(),
+                    transform: None,
+                },
+                live: false,
+                persist: None,
+                visible_when: None,
+            },
+            ExposedProperty {
                 name: "sync".to_string(),
                 label: "Sync".to_string(),
                 description: "Synchronize output to pipeline clock. Set to false for transcoding workloads with discontinuous timestamps (default: true)".to_string(),
@@ -1187,71 +1182,5 @@ fn mpegtssrt_output_definition() -> BlockDefinition {
             height: Some(3.0),
             ..Default::default()
         }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn video_one_audio_one() {
-        let l = PidLayout::new(1, 1);
-        assert_eq!(l.video, vec![0x41]);
-        assert_eq!(l.audio, vec![0x42]);
-        assert_eq!(l.pcr_pid(), Some(0x41));
-        assert_eq!(l.pcr_pad_name().as_deref(), Some("sink_65"));
-    }
-
-    #[test]
-    fn two_video_two_audio() {
-        let l = PidLayout::new(2, 2);
-        assert_eq!(l.video, vec![0x41, 0x42]);
-        assert_eq!(l.audio, vec![0x43, 0x44]);
-        assert_eq!(l.pcr_pad_name().as_deref(), Some("sink_65"));
-    }
-
-    #[test]
-    fn audio_only_puts_pcr_on_first_audio() {
-        let l = PidLayout::new(0, 2);
-        assert!(l.video.is_empty());
-        assert_eq!(l.audio, vec![0x41, 0x42]);
-        assert_eq!(l.pcr_pid(), Some(0x41));
-        assert_eq!(l.pcr_pad_name().as_deref(), Some("sink_65"));
-    }
-
-    #[test]
-    fn video_only() {
-        let l = PidLayout::new(3, 0);
-        assert_eq!(l.video, vec![0x41, 0x42, 0x43]);
-        assert!(l.audio.is_empty());
-        assert_eq!(l.pcr_pid(), Some(0x41));
-    }
-
-    #[test]
-    fn no_tracks_has_no_pcr() {
-        let l = PidLayout::new(0, 0);
-        assert_eq!(l.pcr_pid(), None);
-        assert_eq!(l.pcr_pad_name(), None);
-    }
-
-    #[test]
-    fn video_is_below_audio_and_pids_are_unique() {
-        for nv in 0..5 {
-            for na in 0..5 {
-                let l = PidLayout::new(nv, na);
-                let all: Vec<u32> = l.video.iter().chain(l.audio.iter()).copied().collect();
-                let mut sorted = all.clone();
-                sorted.sort_unstable();
-                sorted.dedup();
-                assert_eq!(sorted, all, "{nv}v+{na}a: ascending, no duplicates");
-                assert!(all.iter().all(|p| *p >= 0x41));
-            }
-        }
-    }
-
-    #[test]
-    fn pad_name_is_decimal() {
-        assert_eq!(mux_pad_name(0x41), "sink_65");
     }
 }

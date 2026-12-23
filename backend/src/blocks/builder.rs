@@ -3,6 +3,7 @@
 use crate::discovery::device::GstDeviceMap;
 use crate::events::EventBroadcaster;
 use crate::gst::SessionThreadConfig;
+use crate::metadata::MetadataSourceHandle;
 use crate::whip_registry::WhipRegistry;
 use crate::whip_session_manager::WhipEndpointConfig;
 use gstreamer as gst;
@@ -183,6 +184,8 @@ pub struct BlockBuildContext {
     element_setups: RefCell<Vec<ElementSetupFn>>,
     /// Drains queued to run when the pipeline is stopped
     stop_drains: RefCell<Vec<StopDrainFn>>,
+    /// Metadata sources by block instance id, for the flow's `PipelineManager`
+    metadata_sources: RefCell<Vec<(String, MetadataSourceHandle)>>,
     /// Thread priority config for dynamically created session pipelines (WHEP/WebRTC)
     session_thread_config: SessionThreadConfig,
     /// Live `gst::Device` map shared with the long-running `DeviceDiscovery`.
@@ -209,6 +212,7 @@ impl BlockBuildContext {
             whip_registry: None,
             element_setups: RefCell::new(Vec::new()),
             stop_drains: RefCell::new(Vec::new()),
+            metadata_sources: RefCell::new(Vec::new()),
             session_thread_config: SessionThreadConfig::new(),
             local_devices: Arc::new(Mutex::new(HashMap::new())),
             flow_link_targets: FlowLinkTargets::default(),
@@ -235,6 +239,7 @@ impl BlockBuildContext {
             whip_registry,
             element_setups: RefCell::new(Vec::new()),
             stop_drains: RefCell::new(Vec::new()),
+            metadata_sources: RefCell::new(Vec::new()),
             session_thread_config,
             local_devices,
             flow_link_targets: FlowLinkTargets::default(),
@@ -546,6 +551,24 @@ impl BlockBuildContext {
     /// Take all queued stop drains.
     pub fn take_stop_drains(&self) -> Vec<StopDrainFn> {
         self.stop_drains.borrow_mut().drain(..).collect()
+    }
+
+    /// Register the block `block_id` as a source of timed metadata that the API
+    /// pushes into (`POST .../blocks/{block_id}/metadata`).
+    ///
+    /// The flow's `PipelineManager` keeps the handle for as long as the flow
+    /// runs. The API reaches the block only through it, never through an
+    /// element looked up by name, so the block alone decides how an item enters
+    /// its stream.
+    pub fn register_metadata_source(&self, block_id: &str, source: MetadataSourceHandle) {
+        self.metadata_sources
+            .borrow_mut()
+            .push((block_id.to_string(), source));
+    }
+
+    /// Take all registered metadata sources, by block instance id.
+    pub fn take_metadata_sources(&self) -> Vec<(String, MetadataSourceHandle)> {
+        self.metadata_sources.borrow_mut().drain(..).collect()
     }
 }
 

@@ -41,6 +41,7 @@ pub mod strip_switcher;
 pub mod tams_output;
 pub mod thumbnail;
 pub mod time_offset;
+pub mod timed_metadata;
 pub mod videoenc;
 pub mod videoformat;
 pub mod vision_mixer;
@@ -164,6 +165,9 @@ pub fn get_all_builtin_blocks() -> Vec<BlockDefinition> {
     // Add Time Offset block (generic timestamp shifter)
     blocks.extend(time_offset::get_blocks());
 
+    // Add Timed Metadata block (metadata pushed through the API)
+    blocks.extend(timed_metadata::get_blocks());
+
     // Add AudioEncoder blocks
     blocks.extend(audioenc::get_blocks());
 
@@ -237,6 +241,7 @@ pub fn get_builder(block_definition_id: &str) -> Option<Arc<dyn BlockBuilder>> {
             Some(Arc::new(reference_timestamp::ReferenceTimestampBuilder))
         }
         "builtin.time_offset" => Some(Arc::new(time_offset::TimeOffsetBuilder)),
+        timed_metadata::BLOCK_ID => Some(Arc::new(timed_metadata::TimedMetadataBuilder)),
         "builtin.videoenc" => Some(Arc::new(videoenc::VideoEncBuilder)),
         "builtin.videoformat" => Some(Arc::new(videoformat::VideoFormatBuilder)),
         "builtin.vision_mixer" => Some(Arc::new(vision_mixer::VisionMixerBuilder)),

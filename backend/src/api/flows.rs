@@ -2454,6 +2454,66 @@ pub async fn reset_loudness(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Push one item of timed metadata (an ID3 tag) into a Timed Metadata block.
+///
+/// The block stamps the item with the flow's running time at the push and
+/// returns it. The item goes out on the block's `metadata_out` pad.
+#[utoipa::path(
+    post,
+    path = "/api/flows/{flow_id}/blocks/{block_id}/metadata",
+    tag = "flows",
+    params(
+        ("flow_id" = String, Path, description = "Flow ID (UUID)"),
+        ("block_id" = String, Path, description = "Timed Metadata block instance ID")
+    ),
+    request_body = strom_types::api::MetadataPushRequest,
+    responses(
+        (status = 200, description = "Item pushed", body = strom_types::api::MetadataPushResponse),
+        (status = 400, description = "Malformed item", body = ErrorResponse),
+        (status = 404, description = "The flow has no Timed Metadata block with this ID", body = ErrorResponse),
+        (status = 409, description = "The flow is not running", body = ErrorResponse),
+        (status = 503, description = "The flow is starting; retry after the Retry-After seconds", body = ErrorResponse),
+    )
+)]
+pub async fn push_metadata(
+    State(state): State<AppState>,
+    Path((flow_id, block_id)): Path<(FlowId, String)>,
+    JsonBody(req): JsonBody<strom_types::api::MetadataPushRequest>,
+) -> Response {
+    let item = match crate::metadata::TimedMetadata::try_from(req) {
+        Ok(item) => item,
+        Err(e) => return metadata_push_error(e),
+    };
+    match state.push_metadata(&flow_id, &block_id, item).await {
+        Ok(running_time_ns) => {
+            Json(strom_types::api::MetadataPushResponse { running_time_ns }).into_response()
+        }
+        Err(e) => metadata_push_error(e),
+    }
+}
+
+/// The HTTP answer for a failed metadata push: one status per kind of
+/// problem, so a caller can tell a bad request from one to retry.
+fn metadata_push_error(e: crate::metadata::MetadataPushError) -> Response {
+    use crate::metadata::MetadataPushError as E;
+    let status = match &e {
+        E::Invalid(_) => StatusCode::BAD_REQUEST,
+        E::NoSuchSource(_) => StatusCode::NOT_FOUND,
+        E::FlowNotRunning(_) => StatusCode::CONFLICT,
+        E::NotReady(_) => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    debug!("Metadata push refused ({}): {}", status, e);
+    let body = Json(ErrorResponse::with_details(
+        "Metadata push refused",
+        e.to_string(),
+    ));
+    if matches!(e, E::NotReady(_)) {
+        (status, [(header::RETRY_AFTER, "1")], body).into_response()
+    } else {
+        (status, body).into_response()
+    }
+}
+
 /// Force an immediate file split on a recorder block.
 #[utoipa::path(
     post,

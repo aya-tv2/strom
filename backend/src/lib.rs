@@ -44,6 +44,7 @@ pub mod macos_app_nap;
 pub mod macos_dock;
 pub mod mcp;
 pub mod media_download;
+pub mod metadata;
 pub mod network;
 pub mod openapi;
 pub mod osc;
@@ -248,6 +249,10 @@ pub async fn create_app_with_config(
         .route(
             "/flows/{flow_id}/blocks/{block_id}/overlay-alpha",
             put(api::flows::set_overlay_alpha),
+        )
+        .route(
+            "/flows/{flow_id}/blocks/{block_id}/metadata",
+            post(api::flows::push_metadata),
         )
         .route(
             "/flows/{flow_id}/blocks/{block_id}/dsk",

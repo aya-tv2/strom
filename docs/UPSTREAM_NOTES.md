@@ -989,6 +989,33 @@ workaround can go once we move past that version.
   to `NULL` by itself (`set_pipeline_null` in `backend/src/gst/pipeline/lifecycle.rs`). Not yet
   repeated on a beta build.
 
+### `mpegtsmux`: the first stream to get data takes the PCR until the `prog-map` PCR pad appears
+- **Seen on:** the GStreamer of the maintainer's macOS dev machine (Homebrew, 1.28.x; exact version not recorded). Linux not checked.
+- **Symptom:** with `prog-map` set to `PCR_1=sink_65` and a second, sparse pad (`meta/x-id3`, `sink_66`) that got its first buffer before the video pad `sink_65` existed, the muxer wrote PMTs naming PID 0x42 (the sparse stream) as the PCR PID, then PMTs naming 0x41 once video arrived. Measured: PCR PIDs seen over the capture were `[0x41, 0x42]`. A player that locks onto the early PMT recovers its clock from a stream with a PCR once per tag. Log line at the first buffer: `Use stream (pid=66) from pad as PCR for program (prog_id = 0)`.
+- **Repro:** untested as `gst-launch`: `mpegtsmux prog-map="program_map,PCR_1=sink_65"` with a `meta/x-id3` appsrc on `sink_66` pushing a tag, and a video branch on `sink_65` that starts a moment later; read the PCR PID of every PMT.
+- **Hint:** guess, from the log only: `gst_base_ts_mux_create_pad_stream` gives the PCR to the first stream of a program that has none, and `prog-map` is applied only when the named pad's own stream is created.
+- **Tests:** `backend/tests/it/timed_metadata_test.rs`, `tags_before_the_pcr_track_runs_are_dropped_and_never_take_the_pcr` (pushes tags while video is held back, asserts the PCR stays on video in every PMT).
+- **Upstream:** not searched, not reported.
+- **Found in:** timed metadata input of the MPEG-TS/SRT Output. Workaround: the block's metadata input (`mpegtssrt/metadata_input.rs`) links the metadata stream to the muxer only after the PCR pad has taken its first buffer, and drops tags until then.
+
+### `mpegtsmux`: a sink pad requested while the muxer was in NULL and linked then ended up unlinked
+- **Seen on:** the same macOS dev machine and GStreamer as the entry above.
+- **Symptom:** the ID3 `appsrc` (then inside the block) was linked to `sink_66`, requested by name at block build time. At PLAYING the `appsrc` had no peer and the pad had no caps, so the PMT never listed the stream. Linking the same pad from a probe on the `appsrc`'s stream-start, after the flow had started, worked. Measured: peer was `None` in the failing run.
+- **Repro:** not made; not shown to be a GStreamer fault. It may be something Strom does between the block build and the start.
+- **Hint:** not found. The video and audio branches of the block link at runtime too, and the linking code says aggregators need READY before pads are requested.
+- **Tests:** `backend/tests/it/timed_metadata_test.rs`, `pushed_tags_are_carried_in_order_at_their_running_time` (the PMT lists the stream).
+- **Upstream:** not reported; do not report without a repro that excludes Strom.
+- **Found in:** timed metadata input of the MPEG-TS/SRT Output. Workaround: link at runtime, from the metadata input's first buffer after the PCR track runs.
+
+### `mpegtsmux`: the first packet of a stream added at runtime comes before the PMT that lists it
+- **Seen on:** the same macOS dev machine and GStreamer as the entries above.
+- **Symptom:** the first tag on a `meta/x-id3` pad linked to a running muxer went out 4 packets before the first PMT that lists its PID (measured: PES at packet 5082 on PID 0x43, PMT version 1 at 5086). ffprobe still reads the tag; a demuxer that ignores PIDs its PMT does not list yet would lose it. No real receiver has been seen to lose it.
+- **Repro:** untested as `gst-launch`: a running `mpegtsmux` with a video pad; request a new sink pad, link a `meta/x-id3` `appsrc`, push one buffer, and compare the first packet on the new PID with the first PMT that lists it.
+- **Tests:** none.
+- **Upstream:** not searched, not reported.
+- **Found in:** timed metadata input of the MPEG-TS/SRT Output, in a manual check. Not worked around.
+
+
 ## Switching
 
 ### `input-selector`: a cut deadlocks when an upstream event meets a push held under the reader lock

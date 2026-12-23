@@ -6,6 +6,7 @@ use crate::blocks::{
     WhepEndpointInfo, WhipEndpointInfo,
 };
 use crate::gst::SessionThreadConfig;
+use crate::metadata::MetadataSourceHandle;
 use crate::whip_registry::WhipRegistry;
 use crate::whip_session_manager::WhipEndpointConfig;
 use gstreamer as gst;
@@ -29,6 +30,8 @@ pub struct ExpandedPipeline {
     pub element_setups: Vec<ElementSetupFn>,
     /// Stop drain functions from blocks
     pub stop_drains: Vec<StopDrainFn>,
+    /// Timed metadata sources registered by blocks, by block instance id
+    pub metadata_sources: HashMap<String, MetadataSourceHandle>,
     /// Pad properties from blocks (element_id -> pad_name -> property_name -> value)
     pub pad_properties: HashMap<String, HashMap<String, HashMap<String, PropertyValue>>>,
     /// WHEP endpoints registered by blocks
@@ -199,6 +202,8 @@ pub async fn expand_blocks(
     }
 
     let stop_drains = ctx.take_stop_drains();
+    let metadata_sources: HashMap<String, MetadataSourceHandle> =
+        ctx.take_metadata_sources().into_iter().collect();
 
     // Collect WHEP endpoints from context
     let whep_endpoints = ctx.take_whep_endpoints();
@@ -248,6 +253,7 @@ pub async fn expand_blocks(
         bus_message_handlers,
         element_setups,
         stop_drains,
+        metadata_sources,
         pad_properties: all_pad_properties,
         whep_endpoints,
         whip_endpoints,
