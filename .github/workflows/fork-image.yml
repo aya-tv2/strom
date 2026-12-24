@@ -53,8 +53,8 @@ jobs:
           push: true
           platforms: linux/amd64
           tags: |
-            ${{ env.IMAGE_NAME }}:fixed-pids-${{ steps.version.outputs.hash }}
-            ${{ env.IMAGE_NAME }}:fixed-pids
+            ${{ env.IMAGE_NAME }}:timed-metadata-${{ steps.version.outputs.hash }}
+            ${{ env.IMAGE_NAME }}:timed-metadata
           build-args: |
             GIT_HASH=${{ steps.version.outputs.hash }}
             GIT_TAG=
@@ -75,12 +75,12 @@ jobs:
           push: true
           platforms: linux/amd64
           tags: |
-            ghcr.io/${{ github.repository_owner }}/strom-full:fixed-pids-${{ steps.version.outputs.hash }}
-            ghcr.io/${{ github.repository_owner }}/strom-full:fixed-pids
+            ghcr.io/${{ github.repository_owner }}/strom-full:timed-metadata-${{ steps.version.outputs.hash }}
+            ghcr.io/${{ github.repository_owner }}/strom-full:timed-metadata
           build-args: |
             VERSION=base
             TARGETARCH=amd64
           build-contexts: |
-            eyevinntechnology/strom:base=docker-image://${{ env.IMAGE_NAME }}:fixed-pids-${{ steps.version.outputs.hash }}
+            eyevinntechnology/strom:base=docker-image://${{ env.IMAGE_NAME }}:timed-metadata-${{ steps.version.outputs.hash }}
           provenance: false
           sbom: false
