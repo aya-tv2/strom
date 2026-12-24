@@ -52,6 +52,8 @@ struct Opts {
     video_gated: bool,
     /// Raw audio linked into `metadata_in`.
     wrong_caps: bool,
+    /// `repeat_interval` of the Timed Metadata block, 0 = off.
+    repeat_ms: u64,
 }
 
 fn block(id: &str, definition: &str, properties: HashMap<String, PV>) -> BlockInstance {
@@ -88,8 +90,9 @@ fn flow(opts: Opts) -> Flow {
     flow.blocks
         .push(block(OUT, "builtin.mpegtssrt_output", properties));
     if opts.linked_source || opts.unwired_source {
+        let repeat = HashMap::from([("repeat_interval".to_string(), PV::UInt(opts.repeat_ms))]);
         flow.blocks
-            .push(block(META, "builtin.timed_metadata", HashMap::new()));
+            .push(block(META, "builtin.timed_metadata", repeat));
     }
 
     let el = |id: &str, ty: &str, props: Vec<(&str, PV)>| strom_types::Element {
@@ -490,12 +493,78 @@ async fn the_first_tag_is_carried_without_a_retry() {
     let error = common::bus::first_error(&manager.pipeline().bus().unwrap(), Duration::ZERO);
     let _ = manager.stop();
 
-    assert!(video_ran, "video never ran, so the test checked nothing ({})", describe(&bytes));
+    assert!(
+        video_ran,
+        "video never ran, so the test checked nothing ({})",
+        describe(&bytes)
+    );
     assert!(pushed.is_ok(), "the push was refused: {pushed:?}");
     assert!(
         find_tag(&bytes, "only-once").is_some(),
         "the first and only tag was not carried (pipeline error: {error:?}; {})",
         describe(&bytes)
+    );
+}
+
+/// PTS of every PES on the metadata PID that carries `marker`.
+fn pts_of(ts: &[u8], marker: &str) -> Vec<u64> {
+    pes_packets(ts, META_PID)
+        .into_iter()
+        .filter(|(_, payload)| contains(payload, marker.as_bytes()))
+        .filter_map(|(pts, _)| pts)
+        .collect()
+}
+
+/// With `repeat_interval` set, one push comes out again and again with later
+/// timestamps, until the next push replaces it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(srt)]
+async fn the_latest_tag_is_repeated_until_the_next_push() {
+    gst::init().expect("gstreamer init");
+    if !common::plugins_available(REQUIRED) {
+        return;
+    }
+    let mut manager = start(&flow(Opts {
+        metadata_input: true,
+        linked_source: true,
+        repeat_ms: 200,
+        ..Default::default()
+    }));
+    let ts = capture_mux_output(&manager);
+
+    // The repeats of this one push carry it past the wait for the PCR track.
+    let taken = push_until_taken(&manager, "state-a", Duration::from_secs(10)).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && pts_of(&snapshot(&ts), "state-a").len() < 3 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let pushed = manager.push_metadata(META, tag("state-b"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && pts_of(&snapshot(&ts), "state-b").len() < 3 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let bytes = snapshot(&ts);
+    let error = common::bus::first_error(&manager.pipeline().bus().unwrap(), Duration::ZERO);
+    let _ = manager.stop();
+
+    assert!(
+        taken,
+        "the source never took the tag (pipeline error: {error:?})"
+    );
+    assert!(pushed.is_ok(), "the second push was refused: {pushed:?}");
+    let (a, b) = (pts_of(&bytes, "state-a"), pts_of(&bytes, "state-b"));
+    assert!(
+        a.len() >= 3 && b.len() >= 3,
+        "each tag must be repeated: state-a {a:?}, state-b {b:?} (pipeline error: {error:?}; {})",
+        describe(&bytes)
+    );
+    assert!(
+        a.windows(2).chain(b.windows(2)).all(|w| w[0] < w[1]),
+        "every repeat is stamped anew: state-a {a:?}, state-b {b:?}"
+    );
+    assert!(
+        a.last() <= b.first(),
+        "the old tag must stop once the new one is pushed: state-a {a:?}, state-b {b:?}"
     );
 }
 

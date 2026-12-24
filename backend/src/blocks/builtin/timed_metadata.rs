@@ -7,6 +7,10 @@
 //! to the block that takes the stream, such as MPEG-TS/SRT Output's
 //! `metadata_in`.
 //!
+//! With `repeat_interval` set, the latest item is pushed again every interval,
+//! stamped anew, so a player that joins late or seeks still gets it. Each push
+//! then replaces what is repeated, so an item has to hold the full state.
+//!
 //! Chain: `appsrc (live) -> tee (allow-not-linked=true) -> metadata_out`
 
 use crate::blocks::{BlockBuildContext, BlockBuildError, BlockBuildResult, BlockBuilder};
@@ -14,10 +18,12 @@ use crate::metadata::{MetadataPushError, MetadataSource, TimedMetadata};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use strom_types::element::ElementPadRef;
 use strom_types::{block::*, PropertyValue, *};
-use tracing::info;
+use tracing::{debug, info};
 
 /// Block definition id.
 pub const BLOCK_ID: &str = "builtin.timed_metadata";
@@ -26,6 +32,9 @@ pub const BLOCK_ID: &str = "builtin.timed_metadata";
 /// and the stream is sparse, so this holds many seconds of pushes.
 const MAX_QUEUED_BYTES: u64 = 1024 * 1024;
 
+/// Property: milliseconds between repeats of the latest item, 0 = off.
+const REPEAT_INTERVAL: &str = "repeat_interval";
+
 /// Timed Metadata block builder.
 pub struct TimedMetadataBuilder;
 
@@ -33,10 +42,11 @@ impl BlockBuilder for TimedMetadataBuilder {
     fn build(
         &self,
         instance_id: &str,
-        _properties: &HashMap<String, PropertyValue>,
+        properties: &HashMap<String, PropertyValue>,
         ctx: &BlockBuildContext,
     ) -> Result<BlockBuildResult, BlockBuildError> {
         info!("Building Timed Metadata block instance: {}", instance_id);
+        let repeat_interval = repeat_interval(properties)?;
 
         let caps = gst::Caps::builder("meta/x-id3")
             .field("parsed", true)
@@ -60,13 +70,17 @@ impl BlockBuilder for TimedMetadataBuilder {
             .build()
             .map_err(|e| BlockBuildError::ElementCreation(format!("tee: {}", e)))?;
 
+        let shared = Arc::new(Shared {
+            block_id: instance_id.to_string(),
+            appsrc: appsrc.downgrade(),
+            latest: Mutex::new(None),
+        });
+        let repeater = repeat_interval
+            .map(|interval| spawn_repeater(shared.clone(), interval))
+            .transpose()?;
         ctx.register_metadata_source(
             instance_id,
-            Arc::new(AppSrcMetadataSource {
-                block_id: instance_id.to_string(),
-                appsrc: appsrc.downgrade(),
-                push_lock: Mutex::new(()),
-            }),
+            Arc::new(AppSrcMetadataSource { shared, repeater }),
         );
 
         Ok(BlockBuildResult {
@@ -84,25 +98,60 @@ impl BlockBuilder for TimedMetadataBuilder {
     }
 }
 
-/// The handle the API pushes through. It holds the appsrc weakly, so a handle
-/// that outlives its flow answers "not running" and keeps nothing alive.
-struct AppSrcMetadataSource {
-    block_id: String,
-    appsrc: gst::glib::WeakRef<gstreamer_app::AppSrc>,
-    /// Held from stamping to pushing, so items leave in the order of their
-    /// timestamps when pushes overlap.
-    push_lock: Mutex<()>,
+/// The configured repeat interval, `None` when repeating is off.
+fn repeat_interval(
+    properties: &HashMap<String, PropertyValue>,
+) -> Result<Option<Duration>, BlockBuildError> {
+    let millis = match properties.get(REPEAT_INTERVAL) {
+        None => 0,
+        Some(PropertyValue::UInt(ms)) => *ms,
+        Some(PropertyValue::Int(ms)) if *ms >= 0 => ms.unsigned_abs(),
+        Some(other) => {
+            return Err(BlockBuildError::InvalidConfiguration(format!(
+                "{REPEAT_INTERVAL} takes milliseconds (0 = off), not {other:?}"
+            )))
+        }
+    };
+    Ok((millis > 0).then(|| Duration::from_millis(millis)))
 }
 
-impl MetadataSource for AppSrcMetadataSource {
-    fn push(&self, item: TimedMetadata) -> Result<u64, MetadataPushError> {
-        let appsrc = self.appsrc.upgrade().ok_or_else(|| {
-            MetadataPushError::FlowNotRunning(format!("block {} is gone", self.block_id))
-        })?;
-        let _order = self
-            .push_lock
+/// The handle the API pushes through.
+struct AppSrcMetadataSource {
+    shared: Arc<Shared>,
+    /// Set when repeating is on. Nothing is sent on it: dropping it with the
+    /// source ends the repeater thread.
+    repeater: Option<Sender<()>>,
+}
+
+/// What a push and the repeater both use. It holds the appsrc weakly, so a
+/// handle that outlives its flow answers "not running" and keeps nothing alive.
+struct Shared {
+    block_id: String,
+    appsrc: gst::glib::WeakRef<gstreamer_app::AppSrc>,
+    /// The item to repeat. The lock is also held from stamping to pushing, so
+    /// items leave in the order of their timestamps when pushes overlap.
+    latest: Mutex<Option<Latest>>,
+}
+
+struct Latest {
+    bytes: Vec<u8>,
+    sent: Instant,
+}
+
+impl Shared {
+    fn latest(&self) -> MutexGuard<'_, Option<Latest>> {
+        self.latest
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Stamp `bytes` with the running time and push it. The caller holds the
+    /// `latest` lock.
+    fn send(
+        &self,
+        appsrc: &gstreamer_app::AppSrc,
+        bytes: Vec<u8>,
+    ) -> Result<u64, MetadataPushError> {
         if appsrc.current_state() != gst::State::Playing {
             return Err(MetadataPushError::NotReady(format!(
                 "the flow of block {} is not playing yet",
@@ -115,7 +164,7 @@ impl MetadataSource for AppSrcMetadataSource {
                 self.block_id
             ))
         })?;
-        let mut buffer = gst::Buffer::from_slice(item.into_bytes());
+        let mut buffer = gst::Buffer::from_slice(bytes);
         buffer.make_mut().set_pts(running_time);
         appsrc.push_buffer(buffer).map_err(|e| {
             MetadataPushError::FlowNotRunning(format!(
@@ -127,6 +176,63 @@ impl MetadataSource for AppSrcMetadataSource {
     }
 }
 
+impl MetadataSource for AppSrcMetadataSource {
+    fn push(&self, item: TimedMetadata) -> Result<u64, MetadataPushError> {
+        let shared = &self.shared;
+        let appsrc = shared.appsrc.upgrade().ok_or_else(|| {
+            MetadataPushError::FlowNotRunning(format!("block {} is gone", shared.block_id))
+        })?;
+        let mut latest = shared.latest();
+        let bytes = item.into_bytes();
+        let kept = self.repeater.is_some().then(|| bytes.clone());
+        let running_time = shared.send(&appsrc, bytes)?;
+        if let Some(bytes) = kept {
+            *latest = Some(Latest {
+                bytes,
+                sent: Instant::now(),
+            });
+        }
+        Ok(running_time)
+    }
+}
+
+/// Start the thread that repeats the latest item. It ends when the returned
+/// sender is dropped.
+fn spawn_repeater(shared: Arc<Shared>, interval: Duration) -> Result<Sender<()>, BlockBuildError> {
+    let (stop, stopped) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("metadata-repeat".to_string())
+        .spawn(move || repeat(&shared, interval, &stopped))
+        .map_err(|e| BlockBuildError::ElementCreation(format!("metadata repeat thread: {e}")))?;
+    Ok(stop)
+}
+
+/// Send the latest item again each time it has been `interval` since it last
+/// went out. A new push restarts that wait.
+fn repeat(shared: &Shared, interval: Duration, stopped: &Receiver<()>) {
+    let mut wait = interval;
+    while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+        let mut latest = shared.latest();
+        wait = interval;
+        let Some(item) = latest.as_mut() else {
+            continue;
+        };
+        let age = item.sent.elapsed();
+        if age < interval {
+            wait = interval - age;
+            continue;
+        }
+        let Some(appsrc) = shared.appsrc.upgrade() else {
+            continue;
+        };
+        // A flow that is paused or stopping takes nothing; try again later.
+        if let Err(e) = shared.send(&appsrc, item.bytes.clone()) {
+            debug!("Timed metadata not repeated: {}", e);
+        }
+        item.sent = Instant::now();
+    }
+}
+
 /// Block definitions for the Timed Metadata block.
 pub fn get_blocks() -> Vec<BlockDefinition> {
     vec![BlockDefinition {
@@ -134,7 +240,21 @@ pub fn get_blocks() -> Vec<BlockDefinition> {
         name: "Timed Metadata".to_string(),
         description: "Timed metadata (ID3) pushed through POST /api/flows/{id}/blocks/{blockId}/metadata, stamped with the flow's running time. Link to a metadata input such as MPEG-TS/SRT Output.".to_string(),
         category: "Inputs".to_string(),
-        exposed_properties: vec![],
+        exposed_properties: vec![ExposedProperty {
+            name: REPEAT_INTERVAL.to_string(),
+            label: "Repeat Interval (ms)".to_string(),
+            description: "Re-send the latest item every N ms, for players that join late or seek. Each item should hold the full state. 0 = off.".to_string(),
+            property_type: PropertyType::UInt,
+            default_value: Some(PropertyValue::UInt(0)),
+            mapping: PropertyMapping {
+                element_id: "_block".to_string(),
+                property_name: REPEAT_INTERVAL.to_string(),
+                transform: None,
+            },
+            live: false,
+            persist: None,
+            visible_when: None,
+        }],
         external_pads: ExternalPads {
             inputs: vec![],
             outputs: vec![ExternalPad {
@@ -197,6 +317,25 @@ mod tests {
             source.push(item),
             Err(MetadataPushError::FlowNotRunning(_))
         ));
+    }
+
+    #[test]
+    fn the_repeat_thread_ends_with_the_source() {
+        gst::init().unwrap();
+        let shared = Arc::new(Shared {
+            block_id: "meta".to_string(),
+            appsrc: gst::glib::WeakRef::new(),
+            latest: Mutex::new(None),
+        });
+        let held_by_thread = Arc::downgrade(&shared);
+        let stop = spawn_repeater(shared, Duration::from_secs(3600)).unwrap();
+        assert!(held_by_thread.upgrade().is_some());
+        drop(stop);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while held_by_thread.upgrade().is_some() {
+            assert!(Instant::now() < deadline, "the repeat thread did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
