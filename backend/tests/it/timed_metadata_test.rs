@@ -79,7 +79,7 @@ fn flow(opts: Opts) -> Flow {
             "srt_uri".to_string(),
             PV::String(format!(
                 "srt://127.0.0.1:{}?mode=listener",
-                common::free_udp_port()
+                common::listener_port()
             )),
         ),
         ("wait_for_connection".to_string(), PV::Bool(false)),
