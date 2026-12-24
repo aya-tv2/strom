@@ -2482,19 +2482,53 @@ pub async fn push_metadata(
 ) -> Response {
     let item = match crate::metadata::TimedMetadata::try_from(req) {
         Ok(item) => item,
-        Err(e) => return metadata_push_error(e),
+        Err(e) => return metadata_error(e),
     };
     match state.push_metadata(&flow_id, &block_id, item).await {
         Ok(running_time_ns) => {
             Json(strom_types::api::MetadataPushResponse { running_time_ns }).into_response()
         }
-        Err(e) => metadata_push_error(e),
+        Err(e) => metadata_error(e),
     }
 }
 
-/// The HTTP answer for a failed metadata push: one status per kind of
+/// Read the last item pushed into a Timed Metadata block.
+///
+/// `item` has the form it was pushed in. Repeats do not change
+/// `running_time_ns`. A flow restart forgets the item.
+#[utoipa::path(
+    get,
+    path = "/api/flows/{flow_id}/blocks/{block_id}/metadata",
+    tag = "flows",
+    params(
+        ("flow_id" = String, Path, description = "Flow ID (UUID)"),
+        ("block_id" = String, Path, description = "Timed Metadata block instance ID")
+    ),
+    responses(
+        (status = 200, description = "The last item pushed", body = strom_types::api::MetadataLatestResponse),
+        (status = 204, description = "Nothing pushed since the flow started"),
+        (status = 404, description = "The flow has no Timed Metadata block with this ID", body = ErrorResponse),
+        (status = 409, description = "The flow is not running", body = ErrorResponse),
+    )
+)]
+pub async fn get_metadata(
+    State(state): State<AppState>,
+    Path((flow_id, block_id)): Path<(FlowId, String)>,
+) -> Response {
+    match state.latest_metadata(&flow_id, &block_id).await {
+        Ok(Some((item, running_time_ns))) => Json(strom_types::api::MetadataLatestResponse {
+            item: item.to_request(),
+            running_time_ns,
+        })
+        .into_response(),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => metadata_error(e),
+    }
+}
+
+/// The HTTP answer for a failed metadata request: one status per kind of
 /// problem, so a caller can tell a bad request from one to retry.
-fn metadata_push_error(e: crate::metadata::MetadataPushError) -> Response {
+fn metadata_error(e: crate::metadata::MetadataPushError) -> Response {
     use crate::metadata::MetadataPushError as E;
     let status = match &e {
         E::Invalid(_) => StatusCode::BAD_REQUEST,
@@ -2502,9 +2536,9 @@ fn metadata_push_error(e: crate::metadata::MetadataPushError) -> Response {
         E::FlowNotRunning(_) => StatusCode::CONFLICT,
         E::NotReady(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
-    debug!("Metadata push refused ({}): {}", status, e);
+    debug!("Metadata request refused ({}): {}", status, e);
     let body = Json(ErrorResponse::with_details(
-        "Metadata push refused",
+        "Metadata request refused",
         e.to_string(),
     ));
     if matches!(e, E::NotReady(_)) {

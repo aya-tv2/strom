@@ -1302,6 +1302,69 @@
       }
     },
     "/api/flows/{flow_id}/blocks/{block_id}/metadata": {
+      "get": {
+        "tags": [
+          "flows"
+        ],
+        "summary": "Read the last item pushed into a Timed Metadata block.",
+        "description": "`item` has the form it was pushed in. Repeats do not change\n`running_time_ns`. A flow restart forgets the item.",
+        "operationId": "get_metadata",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "description": "Flow ID (UUID)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "block_id",
+            "in": "path",
+            "description": "Timed Metadata block instance ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The last item pushed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataLatestResponse"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Nothing pushed since the flow started"
+          },
+          "404": {
+            "description": "The flow has no Timed Metadata block with this ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The flow is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "flows"
@@ -10025,6 +10088,26 @@
           "Audio",
           "Video"
         ]
+      },
+      "MetadataLatestResponse": {
+        "type": "object",
+        "description": "The last item pushed into a Timed Metadata block.",
+        "required": [
+          "item",
+          "running_time_ns"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/MetadataPushRequest",
+            "description": "The item, in the form it was pushed in"
+          },
+          "running_time_ns": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Running time the push returned, in nanoseconds",
+            "minimum": 0
+          }
+        }
       },
       "MetadataPushRequest": {
         "oneOf": [

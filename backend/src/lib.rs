@@ -252,7 +252,7 @@ pub async fn create_app_with_config(
         )
         .route(
             "/flows/{flow_id}/blocks/{block_id}/metadata",
-            post(api::flows::push_metadata),
+            get(api::flows::get_metadata).post(api::flows::push_metadata),
         )
         .route(
             "/flows/{flow_id}/blocks/{block_id}/dsk",

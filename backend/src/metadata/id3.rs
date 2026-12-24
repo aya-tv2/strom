@@ -6,15 +6,32 @@
 pub const MAX_ID3_TAG_BYTES: usize = 32 * 1024;
 
 /// A complete ID3v2 tag whose header is known to match its length.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Id3Tag(Vec<u8>);
+#[derive(Debug, Clone)]
+pub struct Id3Tag {
+    bytes: Vec<u8>,
+    /// Description and value, for a tag built by [`Id3Tag::txxx`], so it can
+    /// be reported the way it was asked for.
+    txxx: Option<(String, String)>,
+}
+
+/// Tags are equal when their bytes are, however they were built.
+impl PartialEq for Id3Tag {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for Id3Tag {}
 
 impl Id3Tag {
     /// Take a complete tag as it is. It must start like an ID3v2 tag and be as
     /// long as its header says.
     pub fn from_raw(tag: Vec<u8>) -> Result<Self, String> {
         validate_raw_tag(&tag)?;
-        Ok(Self(tag))
+        Ok(Self {
+            bytes: tag,
+            txxx: None,
+        })
     }
 
     /// An ID3v2.4 tag with one `TXXX` (user defined text) frame, text in UTF-8.
@@ -41,15 +58,25 @@ impl Id3Tag {
         tag.extend_from_slice(&syncsafe(frame.len())?);
         tag.extend_from_slice(&frame);
         check_size(tag.len())?;
-        Ok(Self(tag))
+        Ok(Self {
+            bytes: tag,
+            txxx: Some((description.to_string(), value.to_string())),
+        })
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
-        self.0
+        self.bytes
+    }
+
+    /// Description and value, if the tag was built from them.
+    pub fn as_txxx(&self) -> Option<(&str, &str)> {
+        self.txxx
+            .as_ref()
+            .map(|(description, value)| (description.as_str(), value.as_str()))
     }
 }
 

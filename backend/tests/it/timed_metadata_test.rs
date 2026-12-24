@@ -568,6 +568,30 @@ async fn the_latest_tag_is_repeated_until_the_next_push() {
     );
 }
 
+/// The block reports the last push as it was made, repeating or not.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(srt)]
+async fn the_last_pushed_tag_can_be_read_back() {
+    gst::init().expect("gstreamer init");
+    if !common::plugins_available(REQUIRED) {
+        return;
+    }
+    let mut manager = start(&flow(Opts {
+        unwired_source: true,
+        ..Default::default()
+    }));
+
+    assert_eq!(manager.latest_metadata(META), Ok(None));
+    assert!(push_until_taken(&manager, "one", Duration::from_secs(10)).await);
+    let time = manager
+        .push_metadata(META, tag("two"))
+        .expect("second push");
+    assert_eq!(manager.latest_metadata(META), Ok(Some((tag("two"), time))));
+    assert!(manager.latest_metadata(OUT).is_err());
+
+    manager.stop().expect("stop");
+}
+
 /// Guard for the PCR rule in `metadata_input`: tags pushed while the PCR
 /// track (video) has no data are dropped and never take the clock. Without
 /// the rule the metadata stream is linked first and the muxer names its PID

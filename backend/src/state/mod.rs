@@ -3298,6 +3298,20 @@ impl AppState {
         manager.push_metadata(block_id, item)
     }
 
+    /// The last item pushed into a Timed Metadata block of a running flow.
+    pub async fn latest_metadata(
+        &self,
+        flow_id: &FlowId,
+        block_id: &str,
+    ) -> Result<Option<(crate::metadata::TimedMetadata, u64)>, crate::metadata::MetadataPushError>
+    {
+        let pipelines = self.inner.pipelines.read().await;
+        let manager = pipelines.get(flow_id).ok_or_else(|| {
+            crate::metadata::MetadataPushError::FlowNotRunning(flow_id.to_string())
+        })?;
+        manager.latest_metadata(block_id)
+    }
+
     pub async fn recorder_split_now(
         &self,
         flow_id: &FlowId,
