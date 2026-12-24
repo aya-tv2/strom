@@ -1,5 +1,6 @@
 //! Timed Metadata block: a source of timed ID3 metadata that the API
 //! pushes into, `POST /api/flows/{flow_id}/blocks/{block_id}/metadata`.
+//! `GET` on the same path reads back the last item pushed.
 //!
 //! Each item is stamped with the flow's running time at the push and goes out
 //! on `metadata_out`, a normal pad, so the flow graph shows where it goes.
@@ -80,7 +81,10 @@ impl BlockBuilder for TimedMetadataBuilder {
             .transpose()?;
         ctx.register_metadata_source(
             instance_id,
-            Arc::new(AppSrcMetadataSource { shared, repeater }),
+            Arc::new(AppSrcMetadataSource {
+                shared,
+                _repeater: repeater,
+            }),
         );
 
         Ok(BlockBuildResult {
@@ -120,7 +124,7 @@ struct AppSrcMetadataSource {
     shared: Arc<Shared>,
     /// Set when repeating is on. Nothing is sent on it: dropping it with the
     /// source ends the repeater thread.
-    repeater: Option<Sender<()>>,
+    _repeater: Option<Sender<()>>,
 }
 
 /// What a push and the repeater both use. It holds the appsrc weakly, so a
@@ -128,13 +132,16 @@ struct AppSrcMetadataSource {
 struct Shared {
     block_id: String,
     appsrc: gst::glib::WeakRef<gstreamer_app::AppSrc>,
-    /// The item to repeat. The lock is also held from stamping to pushing, so
-    /// items leave in the order of their timestamps when pushes overlap.
+    /// The last item pushed, for reading back and repeating. The lock is also
+    /// held from stamping to pushing, so items leave in the order of their
+    /// timestamps when pushes overlap.
     latest: Mutex<Option<Latest>>,
 }
 
 struct Latest {
-    bytes: Vec<u8>,
+    item: TimedMetadata,
+    /// What the push returned; repeats do not change it.
+    running_time_ns: u64,
     sent: Instant,
 }
 
@@ -183,16 +190,20 @@ impl MetadataSource for AppSrcMetadataSource {
             MetadataPushError::FlowNotRunning(format!("block {} is gone", shared.block_id))
         })?;
         let mut latest = shared.latest();
-        let bytes = item.into_bytes();
-        let kept = self.repeater.is_some().then(|| bytes.clone());
-        let running_time = shared.send(&appsrc, bytes)?;
-        if let Some(bytes) = kept {
-            *latest = Some(Latest {
-                bytes,
-                sent: Instant::now(),
-            });
-        }
-        Ok(running_time)
+        let running_time_ns = shared.send(&appsrc, item.clone().into_bytes())?;
+        *latest = Some(Latest {
+            item,
+            running_time_ns,
+            sent: Instant::now(),
+        });
+        Ok(running_time_ns)
+    }
+
+    fn latest(&self) -> Option<(TimedMetadata, u64)> {
+        self.shared
+            .latest()
+            .as_ref()
+            .map(|latest| (latest.item.clone(), latest.running_time_ns))
     }
 }
 
@@ -214,10 +225,10 @@ fn repeat(shared: &Shared, interval: Duration, stopped: &Receiver<()>) {
     while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
         let mut latest = shared.latest();
         wait = interval;
-        let Some(item) = latest.as_mut() else {
+        let Some(last) = latest.as_mut() else {
             continue;
         };
-        let age = item.sent.elapsed();
+        let age = last.sent.elapsed();
         if age < interval {
             wait = interval - age;
             continue;
@@ -226,10 +237,10 @@ fn repeat(shared: &Shared, interval: Duration, stopped: &Receiver<()>) {
             continue;
         };
         // A flow that is paused or stopping takes nothing; try again later.
-        if let Err(e) = shared.send(&appsrc, item.bytes.clone()) {
+        if let Err(e) = shared.send(&appsrc, last.item.clone().into_bytes()) {
             debug!("Timed metadata not repeated: {}", e);
         }
-        item.sent = Instant::now();
+        last.sent = Instant::now();
     }
 }
 

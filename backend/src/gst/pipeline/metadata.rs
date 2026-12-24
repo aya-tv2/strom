@@ -6,7 +6,7 @@
 //! business.
 
 use super::PipelineManager;
-use crate::metadata::{MetadataPushError, TimedMetadata};
+use crate::metadata::{MetadataPushError, MetadataSourceHandle, TimedMetadata};
 
 impl PipelineManager {
     /// Push one item of timed metadata into the source block `block_id`.
@@ -16,10 +16,21 @@ impl PipelineManager {
         block_id: &str,
         item: TimedMetadata,
     ) -> Result<u64, MetadataPushError> {
-        let source = self
-            .metadata_sources
+        self.metadata_source(block_id)?.push(item)
+    }
+
+    /// The last item pushed into `block_id` and the running time (ns) of that
+    /// push, `None` before the first one.
+    pub fn latest_metadata(
+        &self,
+        block_id: &str,
+    ) -> Result<Option<(TimedMetadata, u64)>, MetadataPushError> {
+        Ok(self.metadata_source(block_id)?.latest())
+    }
+
+    fn metadata_source(&self, block_id: &str) -> Result<&MetadataSourceHandle, MetadataPushError> {
+        self.metadata_sources
             .get(block_id)
-            .ok_or_else(|| MetadataPushError::NoSuchSource(block_id.to_string()))?;
-        source.push(item)
+            .ok_or_else(|| MetadataPushError::NoSuchSource(block_id.to_string()))
     }
 }

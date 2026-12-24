@@ -1523,6 +1523,16 @@ pub struct MetadataPushResponse {
     pub running_time_ns: u64,
 }
 
+/// The last item pushed into a Timed Metadata block.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct MetadataLatestResponse {
+    /// The item, in the form it was pushed in
+    pub item: MetadataPushRequest,
+    /// Running time the push returned, in nanoseconds
+    pub running_time_ns: u64,
+}
+
 /// Request to toggle Fade to Black on a vision mixer block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

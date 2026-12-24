@@ -31,6 +31,21 @@ impl TimedMetadata {
             Self::Id3(tag) => tag.into_bytes(),
         }
     }
+
+    /// The item in the API's form: `txxx` if it was built from text, else `raw`.
+    pub fn to_request(&self) -> MetadataPushRequest {
+        match self {
+            Self::Id3(tag) => MetadataPushRequest::Id3(match tag.as_txxx() {
+                Some((description, value)) => Id3Payload::Txxx {
+                    description: description.to_string(),
+                    value: value.to_string(),
+                },
+                None => Id3Payload::Raw(
+                    base64::engine::general_purpose::STANDARD.encode(tag.as_bytes()),
+                ),
+            }),
+        }
+    }
 }
 
 impl TryFrom<MetadataPushRequest> for TimedMetadata {
@@ -81,6 +96,10 @@ pub enum MetadataPushError {
 pub trait MetadataSource: Send + Sync {
     /// Push one item. Returns the running time (ns) the item was stamped with.
     fn push(&self, item: TimedMetadata) -> Result<u64, MetadataPushError>;
+
+    /// The last item pushed and the running time (ns) that push returned,
+    /// `None` before the first push.
+    fn latest(&self) -> Option<(TimedMetadata, u64)>;
 }
 
 /// A shared handle to a registered [`MetadataSource`].
@@ -120,6 +139,19 @@ mod tests {
             TimedMetadata::try_from(req).unwrap(),
             TimedMetadata::Id3(tag)
         );
+    }
+
+    #[test]
+    fn an_item_is_reported_in_the_form_it_was_pushed() {
+        let tag = Id3Tag::txxx("d", "x").unwrap();
+        let raw = base64::engine::general_purpose::STANDARD.encode(tag.as_bytes());
+        for json in [
+            r#"{"format":"id3","payload":{"txxx":{"description":"d","value":"x"}}}"#.to_string(),
+            format!(r#"{{"format":"id3","payload":{{"raw":"{raw}"}}}}"#),
+        ] {
+            let item = TimedMetadata::try_from(parse(&json)).unwrap();
+            assert_eq!(item.to_request(), parse(&json));
+        }
     }
 
     #[test]
